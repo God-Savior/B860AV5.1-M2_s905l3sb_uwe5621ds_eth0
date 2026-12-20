@@ -18,7 +18,6 @@
 - 把脚本和 `meson-gxl-s905l3sb-b860av51m2.dtb` **放在同一目录**一起拷到盒子（例如都放 `/tmp/`），再用 root 执行 `sh /tmp/install-wifi.sh` 或 `sh /tmp/install-eth0.sh`。脚本会从自身所在目录读取 DTB；若找不到会明确提示。
 - 脚本会自动：部署 DTB 到 `/boot/dtb/amlogic/meson-gxl-s905l3sb-b860av51m2.dtb`，并把 `/boot/uEnv.txt` 的 `FDT=` 指向它（原文件自动备份为 `*.bak.<时间戳>`）。
 - 若当前内核运行的 DTB 还没生效（脚本会提示），执行一次 `reboot` 即可；重启后相关服务会自动完成初始化和加载。
-- 安装脚本不保存任何 WiFi 名称或密码。
 
 ---
 
