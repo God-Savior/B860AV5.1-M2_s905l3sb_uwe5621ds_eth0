@@ -1,6 +1,6 @@
 # B860AV5.1-M2 Armbian WiFi 与有线网修复安装说明
 
-适用设备：中兴 B860AV5.1-M2（S905L3SB，2GB+32GB内存，内部 RMII PHY + UWE5621DS WiFi）
+适用设备：中兴 B860AV5.1-M2（S905L3SB，2GB+32GB内存，内部 RMII PHY + UWE5621DS WiFi）理论上B860AV5.2-M也行
 适用系统：Armbian，内核 **6.18.66-ophub**（aarch64；其它 6.18.x-ophub 内核只要内置驱动模块存在也可用）
 
 ---
@@ -140,3 +140,6 @@ reboot
 | 有线与 WiFi 同时开启时路由/ARP 干扰 | 两块网卡可能处于同一网段 | 有线默认路由 metric 100、WiFi metric 600（默认外网走有线，WiFi 作备份）；`99-wlan-arp` 在 wlan0 启用 ARP 隔离（`arp_filter/arp_announce/arp_ignore`） |
 
 **当前设备状态（已实测）**：系统从 USB 启动；`eth0` 100Mbps/Full 自动 DHCP（默认路由优先走有线）；`wlan0` 同时在线（默认路由作备份）；重启后自动生效，`Failed to reset the dma` 与 `NETDEV WATCHDOG` 计数均为 0；开机时 eth 修复服务与 WiFi 驱动服务均在 NetworkManager 之前运行。
+
+该机型TTL接法：
+<img width="1280" height="1351" alt="c60f36592d73fdbcee1e1a54b98c8a1" src="https://github.com/user-attachments/assets/bea5940d-a1c7-4a03-862a-06c5a4034269" />
