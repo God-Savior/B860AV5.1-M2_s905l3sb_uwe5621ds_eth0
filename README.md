@@ -1,6 +1,6 @@
 # B860AV5.1-M2 Armbian WiFi 与有线网修复安装说明
 
-适用设备：中兴 B860AV5.1-M2（S905L3SB，2GB 内存，内部 RMII PHY + UWE5621DS WiFi）
+适用设备：中兴 B860AV5.1-M2（S905L3SB，2GB+32GB内存，内部 RMII PHY + UWE5621DS WiFi）
 适用系统：Armbian，内核 **6.18.66-ophub**（aarch64；其它 6.18.x-ophub 内核只要内置驱动模块存在也可用）
 
 ## 文件清单
