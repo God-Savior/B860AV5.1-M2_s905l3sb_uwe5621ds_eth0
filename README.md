@@ -3,6 +3,33 @@
 适用设备：中兴 B860AV5.1-M2（S905L3SB，2GB+32GB内存，内部 RMII PHY + UWE5621DS WiFi）
 适用系统：Armbian，内核 **6.18.66-ophub**（aarch64；其它 6.18.x-ophub 内核只要内置驱动模块存在也可用）
 
+---
+## 最简安装说明
+```bash
+一、准备工具
+S905短接神器
+USB转有线网卡
+二、镜像U盘配置
+安装能U盘启动的安卓系统，使用Rufus工具将Armbian镜像写入空白U盘
+将meson-gxl-s905l3sb-b860av51m2.dtb文件放入U盘路径dtb/amlogic/下
+编辑U盘内的uEnv.txt文件，将其中的dtb配置项修改为meson-gxl-s905l3sb-b860av51m2.dtb
+复制u-boot-s905x-s912.bin文件，将其重命名为uboot.ext后存入U盘
+三、联网调试
+将制作完成的U盘插入机顶盒，同时把USB转有线网卡接好网线后插入设备，用adb shell reboot update或开心电视助手V6触发U盘启动
+登录路由器后台查询该机顶盒分配的IP地址，使用MobaXterm、FinalShell等SSH工具远程连接设备
+四、驱动修复
+将install-wifi.sh、install-eth0.sh、meson-gxl-s905l3sb-b860av51m2.dtb三个文件上传至设备任意目录，在该目录下依次执行以下命令：
+sh ./install-wifi.sh 修复WiFi驱动
+sh ./install-eth0.sh 修复有线网卡驱动
+确认网络连接正常后，执行armbian-install命令将系统写入EMMC存储，按照提示填写对应参数：
+Input ID 项填写0
+SoC Name 项填写s905l3b
+DTB Name 项填写meson-gxl-s905l3b-b860av51m2.dtb
+UBOOT_OVERLOAD Name 项填写u-boot-s905x-s912.bin
+MAINLINE_UBOOT 和 BOOTLOADER_IMG 两项无需填写，直接按回车键跳过即可。
+```
+---
+
 ## 文件清单
 
 | 文件 | 说明 |
