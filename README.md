@@ -1,6 +1,6 @@
-# B860AV5.1-M2（S905L3B / GXLX3）Armbian WiFi 与有线网安装说明
+# B860AV5.1-M2 Armbian WiFi 与有线网修复安装说明
 
-适用设备：中兴 B860AV5.1-M2（Amlogic S905L3B / S905L3SB，2GB 内存，内部 RMII PHY + UWE5621DS WiFi）
+适用设备：中兴 B860AV5.1-M2（S905L3SB，2GB 内存，内部 RMII PHY + UWE5621DS WiFi）
 适用系统：Armbian，内核 **6.18.66-ophub**（aarch64；其它 6.18.x-ophub 内核只要内置驱动模块存在也可用）
 
 ## 文件清单
@@ -36,7 +36,7 @@ sh /tmp/install-wifi.sh
 
 - 若输出提示需要重启：执行 `reboot`，等盒子重启完再继续下一步。
 - 重启后 `wlan0` 会自动出现（服务 `uwe5621-wifi.service` 在 NetworkManager 之前加载驱动）。
-- 连接 WiFi（交互式输入密码，脚本不保存密码）：
+- 连接 WiFi（交互式输入密码）：
   - `nmtui` → **Activate a connection** → 选择你的 WiFi → 输入密码
   - 或：`nmcli --ask device wifi connect "<SSID>" ifname wlan0`
 - 验证：
@@ -80,12 +80,12 @@ sh /tmp/install-eth0.sh
 
 | 提示 | 选择 |
 |---|---|
-| 选择安装目标 | `eMMC` / 内部存储（对应 `mmcblk2`） |
+|  ID | `0` |
 | SoC 类型 | `s905l3b` |
-| DTB | `meson-gxl-s905l3sb-b860av51m2`（本目录这份） |
+| DTB | `meson-gxl-s905l3sb-b860av51m2.dtb`（本目录这份） |
 | UBOOT_OVERLOAD | `u-boot-s905x-s912.bin` |
 | MAINLINE_UBOOT / BOOTLOADER_IMG | 留空 |
-| ID | `0`（若出现） |
+
 
 > 注意：`armbian-install` 会**清空 eMMC**（原安卓系统会丢失），安装前务必备份重要数据。装完后断电上电即可从 eMMC 启动（机型原厂 `bootcmd` 已包含 eMMC 启动链，无需手动改 U-Boot env）。
 
