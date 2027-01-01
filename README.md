@@ -1,4 +1,4 @@
-# B860AV5.1-M2（S905L3B / GXLX3）Armbian WiFi 与有线网安装说明
+<img width="1280" height="1351" alt="image" src="https://github.com/user-attachments/assets/c2dac96b-2606-4ea6-bbe3-278ab4ecb532" /># B860AV5.1-M2（S905L3B / GXLX3）Armbian WiFi 与有线网安装说明
 
 适用设备：中兴 B860AV5.1-M2（Amlogic S905L3B / S905L3SB，2GB 内存，内部 RMII PHY + UWE5621DS WiFi）
 适用系统：Armbian，内核 **6.18.66-ophub**（aarch64；其它 6.18.x-ophub 内核只要内置驱动模块存在也可用）
@@ -38,6 +38,8 @@ MAINLINE_UBOOT 和 BOOTLOADER_IMG 两项无需填写，直接按回车键跳过�
 | `install-eth0.sh` | **有线网安装脚本**（需与 DTB 同目录，可独立安装） |
 | `meson-gxl-s905l3sb-b860av51m2.dtb` | **配套设备树（必须与脚本放在一起）**，两个脚本共用这一份 |
 | `meson-gxl-s905l3sb-b860av51m2.dts` | 设备树源码（用 `dtc -I dts -O dtb -o meson-gxl-s905l3sb-b860av51m2.dtb meson-gxl-s905l3sb-b860av51m2.dts` 可重新编译） |
+
+> 另有 `install-emmc-boot.sh`（根目录随附）：仅作者自用，用于恢复被手动 `setenv` 改坏的原厂 U-Boot env，**不属于通用安装材料**，按本文档安装无需使用它。
 
 两个安装脚本**互相独立**，可以只装其中一个，也可以都装（先装哪个都行；两者共用同一份 DTB，后运行的只会校验、不会覆盖）。
 
@@ -91,12 +93,13 @@ sh /tmp/install-eth0.sh
   ```bash
   systemctl is-enabled gxlx3-eth-fix.service                 # enabled
   systemctl is-active  gxlx3-eth-fix.service                 # active (exited)
+  systemctl is-active  gxlx3-eth-watchdog.service            # active (running)
   ip -br addr show eth0                                      # 应有 DHCP 地址
   ping -I eth0 -c 2 <网关IP>                                 # 应能通
   dmesg | grep -c 'Failed to reset the dma'                  # 期望 0
   ```
 
-脚本做了这些事：部署 DTB 并设置 `/boot/uEnv.txt` 的 `FDT=`；安装 `/usr/local/sbin/gxlx3-eth-fix.py`、`/usr/local/sbin/gxlx3-eth-fix.sh` 和开机服务 `/etc/systemd/system/gxlx3-eth-fix.service`。该服务在开机时（NetworkManager 之前）等待 `eth0` 出现 → `ip link set eth0 down` → 用 `/dev/mem` 写入 ETH_PLL 寄存器 → `ip link set eth0 up`，之后由 NetworkManager 自动 DHCP。**不需要重编内核或驱动。**
+脚本做了这些事：部署 DTB 并设置 `/boot/uEnv.txt` 的 `FDT=`；安装 `/usr/local/sbin/gxlx3-eth-fix.py`、`/usr/local/sbin/gxlx3-eth-fix.sh` 和开机服务 `/etc/systemd/system/gxlx3-eth-fix.service`。该服务在开机时（NetworkManager 之前）等待 `eth0` 出现 → `ip link set eth0 down` → 用 `/dev/mem` 写入 ETH_PLL 寄存器 → `ip link set eth0 up`，之后由 NetworkManager 自动 DHCP。**不需要重编内核或驱动。** 同时安装拔线检测兜底 `gxlx3-eth-watchdog.service`（本板 PHY 感知不到物理拔线，详见第五节）：watchdog 定期从 `eth0` ping 网关，连续 2 次失败自动断开 `eth0` 释放假地址，插回网线后每 90 秒自动尝试重连，重连成功拿到 IP 后自动刷新双网卡策略路由（若已安装）。
 
 ---
 
@@ -138,6 +141,12 @@ reboot
 | 有线 `eth0` 不能用：日志反复 `Failed to reset the dma`，随后每约 5 秒 `NETDEV WATCHDOG: transmit queue 0 timed out` → 复位死循环，无法 DHCP/收发 | 主线 6.18 的 `meson8b-dwmac` / `gxl-mdio-mux` 不初始化板载内部 PHY 的 ETH_PLL 模拟寄存器（`0xc883a000+0x44..0x88` 及 `PRG_ETH0 0xc8834540`），DMA 软复位位（`DMA_BUS_MODE.SWR`）永远读回 1 | 开机服务在 NetworkManager 之前执行：`eth0 down` → 写 ETH_PLL 寄存器（PLL 起振序列 `0x44/0x48/0x4c/0x50`、模拟偏置 `0x58/0x5c/0x60`、PHY 控制 `0x80=0x33010180`、`0x84=0x54047`、`0x88=0x220`、`PRG_ETH0=0x4be04`）→ `eth0 up`；之后 100Mbps/Full、DHCP 与收发正常，无 watchdog |
 | eMMC（`mmc2` / `mmcblk2`）高速读失败 | 该板 8bit、HS200 或 24MHz 以上报 `unexpected status 0x800900`、`switch to bus width 4 failed` 或 `HW reset error -110`；根因是时钟上限而非位宽（20MHz 的 4bit 已验证稳定） | 设备树改为 4bit / 20MHz legacy（内核分频后实际 12MHz），实测 64MB×2 md5 一致、256MB 跳转读取正常、无 I/O 错误，约 5.5MB/s（原 1MHz 为 0.43MB/s）；eMMC 可作数据盘/系统盘，速度提升约 12 倍 |
 | 拔掉网线后 WiFi 也断网、SSH 连不上 wlan0 的 IP | 双重原因：① `arp_announce=0` 引发 ARP flux，eth0 用 wlan0 的 IP 作 ARP 源地址，路由器把 wlan0 的 IP 绑定到 eth0 的 MAC；② 板载 PHY 为 `irq=POLL`，物理拔线时内核和 NetworkManager 都检测不到 eth0 掉线，eth0 的默认路由（metric 100）仍留在路由表里，导致从 wlan0 进来的请求回包误走已拔线的 eth0（非对称路由）。仅用 `nmcli con down` 模拟拔线会主动删路由，所以模拟能通、物理拔线仍断 | ① 设置标准 ARP 参数 `arp_filter=0`、`arp_ignore=1`、`arp_announce=2`（`/etc/sysctl.d/99-armbian-arp.conf` 持久化）；② 安装策略路由 `gxlx3-policy-routing.service`：按接口实际地址动态建表 101(wlan0)/102(eth0)，`ip rule add from <IP>/32 table <表>` 把两个源 IP 的回包各自锁死在对应网卡，不依赖拔线检测。**注意**：每个策略表必须同时包含直连子网路由（从 `ip route show dev <iface> proto kernel scope link` 取规范化前缀，形如 `<网段>/<掩码位数> dev wlan0 src <IP>`）和 `default via <网关> dev <iface>`；若误用 `ip addr` 输出带主机位的 CIDR（形如 `<本机IP>/<掩码位数>`）作前缀，内核会拒绝添加，同网段回包绕默认网关导致设备全网失联。**物理拔网线实测通过**，SSH 连 wlan0 的 IP 正常 |
+| 拔掉网线后 `eth0` 仍显示 UP 并保留一个无法使用的「僵尸 IP」（登录横幅多显示一个地址、路由器列表被误导） | 板载 PHY（`irq=POLL`）感知不到物理拔线：拔线后 `carrier_changes` 不增加、内核仍认为链路 Up，NetworkManager 不释放 DHCP 地址（开机时拿到的地址一直挂着），发往该地址的包从 `eth0` 出去进黑洞 | 安装 `gxlx3-eth-watchdog.service`（随 `install-eth0.sh` 部署）：每 20 秒从 `eth0` ping 一次网关，连续 2 次失败判定为拔线，自动 `nmcli device disconnect eth0` 释放假地址；此后每 90 秒自动尝试重连，插回网线 DHCP 成功即恢复，并自动重跑策略路由适配新地址。日志在 `journalctl -t gxlx3-eth-watchdog`。拔线后约 40 秒内自动清理，也可手动 `nmcli device disconnect eth0` 立即释放。**为什么不用内核中断**：主线内核的 `meson-gxl.c` PHY 驱动支持链路中断（设备树给 PHY 节点加 `interrupts = <GIC_SPI 9 IRQ_TYPE_LEVEL_HIGH>` 即可让 `irq=POLL` 变 `irq=32`），且 GXL 系列原版芯片（如 Khadas VIM）实测有效；但本板 S905L3B（GXLX3）实测拔线时该中断计数始终为 0（中断线未接到此 silicon），且该 PHY 拔线后状态寄存器冻结（`mii-tool`/`ethtool` 直读寄存器也仍报 link ok），因此内核层无解，只能用用户态 watchdog 兜底 |
 | 有线与 WiFi 同时开启时路由/ARP 干扰，或路由器设备列表里某条连接时有时无 | 两块网卡接同一路由器、同一网段时，部分家用路由器会把它们归为同一台设备，周期性重算在线列表，只在 DHCP 事件时临时登记，随后把其中一条（或两条）清掉；另外 `arp_filter=1` 会导致 wlan0 不应答路由器探测 | 有线默认路由 metric 100、WiFi metric 600（默认外网走有线，WiFi 作备份）；**不要**给 wlan0 设 `arp_filter=1`；给 eth0 固定 `cloned-mac-address` 避免随机 MAC 变化。**实测结论**：给两个连接设不同 DHCP 主机名、定时 ping 保活都只能延缓，无法让两条长期共存；若要求路由器列表稳定显示，只保留一条链路（停用另一块网卡），或让 WiFi 与有线分处不同网段 |
 
-**实测验证要点**：系统可从 eMMC 启动；`wlan0` 与 `eth0` 均可正常获取 DHCP 地址并联网；策略路由 `gxlx3-policy-routing.service` 生效后，物理拔掉网线时 wlan0 的 SSH 与联网保持正常；`Failed to reset the dma` 与 `NETDEV WATCHDOG` 计数均为 0；开机时 eth 修复服务与 WiFi 驱动服务均在 NetworkManager 之前运行。部分路由器对同一设备双网卡同网段连接的列表刷新机制有限，可能出现某条连接在管理页面暂时不显示，但不影响实际网络通信。
+**实测验证要点**：系统可从 eMMC 启动；`wlan0` 与 `eth0` 均可正常获取 DHCP 地址并联网；策略路由 `gxlx3-policy-routing.service` 生效后，物理拔掉网线时 wlan0 的 SSH 与联网保持正常；拔线检测兜底 `gxlx3-eth-watchdog.service` 会在拔线后约 40 秒内自动断开 `eth0`、释放假地址，插回网线后自动重连恢复；`Failed to reset the dma` 与 `NETDEV WATCHDOG` 计数均为 0；开机时 eth 修复服务与 WiFi 驱动服务均在 NetworkManager 之前运行。部分路由器对同一设备双网卡同网段连接的列表刷新机制有限，可能出现某条连接在管理页面暂时不显示，但不影响实际网络通信。
+
+---
+ttl连线图
+<img width="1280" height="1351" alt="image" src="https://github.com/user-attachments/assets/d3e59e80-ecf4-4d8c-a774-66d3bc8b385a" />
+
