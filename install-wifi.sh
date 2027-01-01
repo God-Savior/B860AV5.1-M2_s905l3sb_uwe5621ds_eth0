@@ -10,7 +10,10 @@
 #       2) 清理旧的外编 WiFi 模块残留（若有）
 #       3) 修复 NetworkManager 插件属主，清理旧 supplicant 配置，改为 NM/nmtui 管理
 #       4) 创建开机服务 uwe5621-wifi.service：在 NetworkManager 之前加载驱动
-#       5) 创建 ARP 隔离 dispatcher（wlan0 与 eth0 同网段时避免 ARP 冲突）
+#       5) 清理旧的 ARP 隔离 dispatcher（99-wlan-arp），设置标准多网卡 ARP 参数
+#          （arp_filter=0 / arp_ignore=1 / arp_announce=2），避免 ARP flux
+#       6) 安装双网卡策略路由（gxlx3-policy-routing.service）：源 IP 为 wlan0 的
+#          回包固定从 wlan0 出，避免拔掉网线未被内核检测到时 WiFi 断网
 # 不保存任何 WiFi 名称/密码，脚本运行后用 nmtui 交互式连接。
 # 用法（root）：sh install-wifi.sh
 # ============================================================================
@@ -140,24 +143,118 @@ ExecStart=/bin/true
 WantedBy=multi-user.target
 EOF
 
-# ---------- 5. ARP 隔离 dispatcher（wlan0 与 eth0 同网段时避免 ARP 冲突） ----------
-mkdir -p /etc/NetworkManager/dispatcher.d
-cat > /etc/NetworkManager/dispatcher.d/99-wlan-arp <<'EOF'
-#!/bin/sh
-if [ "$1" = "wlan0" ] && [ "$2" = "up" ]; then
-    sysctl -w net.ipv4.conf.wlan0.arp_filter=1 >/dev/null 2>&1
-    sysctl -w net.ipv4.conf.wlan0.arp_announce=2 >/dev/null 2>&1
-    sysctl -w net.ipv4.conf.wlan0.arp_ignore=1 >/dev/null 2>&1
+# ---------- 5. 整理 ARP 参数（避免 ARP flux + 允许 wlan0 正常应答） ----------
+# 99-wlan-arp 的 arp_filter=1 会使 wlan0 不应答路由器的 ARP 探测；
+# 而 arp_announce=0 会引发 ARP flux：eth0 用 wlan0 的 IP 作 ARP 源，
+# 路由器把 wlan0 的 IP 绑定到 eth0 的 MAC，拔掉网线后 WiFi 无法通信。
+# 正确组合：arp_filter=0、arp_ignore=1、arp_announce=2（标准多网卡同网段配置）。
+if [ -f /etc/NetworkManager/dispatcher.d/99-wlan-arp ]; then
+    mv /etc/NetworkManager/dispatcher.d/99-wlan-arp "/root/99-wlan-arp.disabled.$TS"
+    echo "已移走旧 ARP 隔离脚本 -> /root/99-wlan-arp.disabled.$TS"
 fi
-exit 0
+cat > /etc/sysctl.d/99-armbian-arp.conf <<'EOF'
+# 双网卡同网段时避免 ARP flux：不得用非出口接口的 IP 作 ARP 源地址
+net.ipv4.conf.all.arp_announce = 2
+net.ipv4.conf.default.arp_announce = 2
+net.ipv4.conf.eth0.arp_announce = 2
+net.ipv4.conf.wlan0.arp_announce = 2
 EOF
-chmod 755 /etc/NetworkManager/dispatcher.d/99-wlan-arp
-chown root:root /etc/NetworkManager/dispatcher.d/99-wlan-arp
+chmod 0644 /etc/sysctl.d/99-armbian-arp.conf
+sysctl -p /etc/sysctl.d/99-armbian-arp.conf >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.wlan0.arp_filter=0 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.wlan0.arp_ignore=1 >/dev/null 2>&1 || true
+
+# ---------- 6. 双网卡策略路由（避免物理拔网线时 WiFi 断网） ----------
+# 该板载 PHY 为 irq=POLL，物理拔线时内核可能检测不到 eth0 掉线，路由表仍保留
+# eth0 的默认路由（metric 100）。此时从 wlan0 进来的 SSH 请求，回包会走已拔线的
+# eth0 发出而全部丢失。用策略路由把每个接口的源 IP 流量锁死在对应接口上，
+# 不依赖内核的拔线检测；IP 从接口实际地址动态读取，不写死网段。
+mkdir -p /etc/iproute2
+grep -qE '^101[[:space:]]+wlan0$' /etc/iproute2/rt_tables 2>/dev/null || echo '101 wlan0' >> /etc/iproute2/rt_tables
+grep -qE '^102[[:space:]]+eth0$'  /etc/iproute2/rt_tables 2>/dev/null || echo '102 eth0'  >> /etc/iproute2/rt_tables
+
+cat > /usr/local/sbin/gxlx3-policy-routing.sh <<'EOF'
+#!/bin/sh
+# 双网卡同网段策略路由：源 IP 属于 wlan0 / eth0 的流量各自固定从对应网卡出。
+# 按接口实际 DHCP 地址与网关动态生成，适用于不同网段/不同地址的设备。
+set -eu
+
+clean_table() {
+    tbl="$1"
+    i=0
+    while [ "$i" -lt 10 ]; do
+        ip rule del table "$tbl" 2>/dev/null || break
+        i=$((i + 1))
+    done
+    ip route flush table "$tbl" 2>/dev/null || true
+}
+
+# 等待 DHCP 完成（最多 30 秒）
+i=0
+while [ "$i" -lt 30 ]; do
+    W_CIDR="$(ip -4 -o addr show dev wlan0 scope global 2>/dev/null | awk '{print $4; exit}')"
+    E_CIDR="$(ip -4 -o addr show dev eth0  scope global 2>/dev/null | awk '{print $4; exit}')"
+    if [ -n "$W_CIDR" ] || [ -n "$E_CIDR" ]; then break; fi
+    sleep 1
+    i=$((i + 1))
+done
+
+clean_table 101
+clean_table 102
+
+# 直连子网前缀必须从内核路由表取规范化网络地址（如 192.168.31.0/24）；
+# 不能直接用 ip addr 输出的 CIDR（如 192.168.31.12/24，主机位非零会被内核拒绝，
+# 导致策略表里缺少直连路由、同网段回包绕到默认网关而失联）。
+if [ -n "${W_CIDR:-}" ]; then
+    W_IP="${W_CIDR%/*}"
+    W_SUBNET="$(ip -4 -o route show dev wlan0 proto kernel scope link 2>/dev/null | awk '{print $1; exit}')"
+    W_GW="$(ip route show default dev wlan0 2>/dev/null | awk '/via/ {print $3; exit}')"
+    if [ -n "$W_SUBNET" ]; then
+        ip route add "$W_SUBNET" dev wlan0 src "$W_IP" table 101 2>/dev/null || true
+    fi
+    if [ -n "$W_GW" ]; then
+        ip route add default via "$W_GW" dev wlan0 src "$W_IP" table 101 2>/dev/null || true
+    fi
+    ip rule add from "$W_IP/32" table 101 priority 101 2>/dev/null || true
+fi
+if [ -n "${E_CIDR:-}" ]; then
+    E_IP="${E_CIDR%/*}"
+    E_SUBNET="$(ip -4 -o route show dev eth0 proto kernel scope link 2>/dev/null | awk '{print $1; exit}')"
+    E_GW="$(ip route show default dev eth0 2>/dev/null | awk '/via/ {print $3; exit}')"
+    if [ -n "$E_SUBNET" ]; then
+        ip route add "$E_SUBNET" dev eth0 src "$E_IP" table 102 2>/dev/null || true
+    fi
+    if [ -n "$E_GW" ]; then
+        ip route add default via "$E_GW" dev eth0 src "$E_IP" table 102 2>/dev/null || true
+    fi
+    ip rule add from "$E_IP/32" table 102 priority 102 2>/dev/null || true
+fi
+EOF
+chmod 0755 /usr/local/sbin/gxlx3-policy-routing.sh
+
+cat > /etc/systemd/system/gxlx3-policy-routing.service <<'EOF'
+[Unit]
+Description=Policy routing for dual NIC same subnet (wlan0/eth0)
+After=NetworkManager.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/gxlx3-policy-routing.sh
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable gxlx3-policy-routing.service >/dev/null 2>&1 || true
+/usr/local/sbin/gxlx3-policy-routing.sh 2>/dev/null || true
+echo "已安装双网卡策略路由服务 gxlx3-policy-routing.service"
 
 systemctl daemon-reload
 systemctl enable uwe5621-wifi.service >/dev/null
 
-# ---------- 6. 立即生效或提示重启 ----------
+# ---------- 7. 立即生效或提示重启 ----------
 WIFI_DT_OK=0
 COMPAT="/proc/device-tree/soc/apb@d0000000/mmc@70000/wifi@1/compatible"
 if [ -f "$COMPAT" ] && tr '\0' ' ' < "$COMPAT" | grep -q 'sprd,unisoc-wifi'; then
