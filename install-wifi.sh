@@ -14,7 +14,7 @@
 #          （arp_filter=0 / arp_ignore=1 / arp_announce=2），避免 ARP flux
 #       6) 安装双网卡策略路由（gxlx3-policy-routing.service）：源 IP 为 wlan0 的
 #          回包固定从 wlan0 出，避免拔掉网线未被内核检测到时 WiFi 断网
-# 不保存任何 WiFi 名称/密码，脚本运行后用 nmtui 交互式连接。
+# 脚本不预置任何 SSID/密码；运行后用 nmtui 或 nmcli 连接，由 NetworkManager 管理凭据。
 # 用法（root）：sh install-wifi.sh
 # ============================================================================
 set -eu
@@ -202,9 +202,9 @@ done
 clean_table 101
 clean_table 102
 
-# 直连子网前缀必须从内核路由表取规范化网络地址（如 192.168.31.0/24）；
-# 不能直接用 ip addr 输出的 CIDR（如 192.168.31.12/24，主机位非零会被内核拒绝，
-# 导致策略表里缺少直连路由、同网段回包绕到默认网关而失联）。
+# 直连子网前缀必须从内核路由表取规范化网络地址（形如 <网段>/<掩码位数>）；
+# 不能直接用 ip addr 输出带主机位的 CIDR（形如 <本机IP>/<掩码位数>，主机位非零会被
+# 内核拒绝，导致策略表里缺少直连路由、同网段回包绕到默认网关而失联）。
 if [ -n "${W_CIDR:-}" ]; then
     W_IP="${W_CIDR%/*}"
     W_SUBNET="$(ip -4 -o route show dev wlan0 proto kernel scope link 2>/dev/null | awk '{print $1; exit}')"
@@ -286,6 +286,6 @@ nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>/dev/null || true
 echo "=== wlan0 ==="
 ip -br link show wlan0 2>/dev/null || echo "wlan0 尚未出现（重启后再检查）"
 echo ""
-echo "下一步：连接 WiFi（交互式输入密码，脚本不保存任何 WiFi 配置）"
+echo "下一步：连接 WiFi（由 NetworkManager 管理连接配置与凭据）"
 echo "  nmtui  ->  Activate a connection  ->  选择你的 WiFi  ->  输入密码"
 echo "  或：nmcli --ask device wifi connect \"<SSID>\" ifname wlan0"
