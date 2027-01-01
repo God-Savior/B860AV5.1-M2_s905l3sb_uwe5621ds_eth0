@@ -8,6 +8,9 @@
 #          并把 /boot/uEnv.txt 的 FDT= 指向它（自动备份原文件）
 #       2) 安装 ETH_PLL 寄存器修复脚本 + 开机服务 gxlx3-eth-fix.service
 #          （开机在 NetworkManager 之前执行：eth0 down -> 写寄存器 -> up）
+#       3) 安装拔线检测兜底 gxlx3-eth-watchdog.service：本板 PHY 感知不到物理
+#          拔线，拔线后 eth0 仍 UP 并保留僵尸 IP；watchdog 定期从 eth0 ping 网关，
+#          连续失败自动断开释放假地址，插回网线后自动重连并刷新策略路由
 # 用法（root）：sh install-eth0.sh
 # 提示：对当前 eth0 立即生效时 eth0 会 down/up 约 1 秒；SSH 走 WiFi 不受影响。
 #       若 SSH 走的是有线，请改用串口/本地终端执行，或接受短暂断线重连。
@@ -235,7 +238,92 @@ chmod 0644 /etc/systemd/system/gxlx3-eth-fix.service
 systemctl daemon-reload
 systemctl enable gxlx3-eth-fix.service >/dev/null
 
-# ---------- 3. 立即生效或提示重启 ----------
+# ---------- 3. 安装拔线检测兜底 watchdog ----------
+# 本板 PHY（irq=POLL）感知不到物理拔线：拔线后 eth0 仍 UP 且保留 DHCP 地址，
+# 表现为"僵尸 IP"。watchdog 定期从 eth0 ping 网关，连续 2 次失败自动断开；
+# 断开后每 90s 尝试重连，插回网线自动恢复 DHCP 并刷新策略路由（若已安装）。
+cat > /usr/local/sbin/gxlx3-eth-watchdog.sh <<'GXLX3_WD_EOF'
+#!/bin/sh
+# GXLX3 eth0 拔线假在线兜底 watchdog
+# 背景：板载 PHY 为 irq=POLL 且链路状态寄存器感知不到物理拔线，拔掉网线后
+#       eth0 仍显示 UP/LOWER_UP 并保留 DHCP 地址（僵尸 IP），误导路由器与监控。
+# 逻辑：eth0 connected 时每 20s 从 eth0 ping 一次网关；连续 2 次失败判定为
+#       拔线，nmcli disconnect 释放假地址；此后每 90s 尝试 reconnect（DHCP
+#       成功即恢复），重连拿到 IP 后自动重跑策略路由（若已安装）。
+set -u
+LOG_TAG="gxlx3-eth-watchdog"
+FAILS=0
+LAST_IP=""
+
+log() { logger -t "$LOG_TAG" "$1"; }
+
+have_ip() { ip -4 addr show dev eth0 2>/dev/null | grep -q 'inet '; }
+
+cur_ip() { ip -4 addr show dev eth0 2>/dev/null | awk '/inet /{print $2; exit}'; }
+
+is_connected() { nmcli -t -f DEVICE,STATE device status 2>/dev/null | grep -q '^eth0:connected'; }
+
+log "watchdog started"
+while :; do
+    if is_connected; then
+        GW="$(ip route show default dev eth0 2>/dev/null | awk '/via/ {print $3; exit}')"
+        if [ -n "$GW" ] && ping -I eth0 -c 1 -W 2 "$GW" >/dev/null 2>&1; then
+            FAILS=0
+        else
+            FAILS=$((FAILS + 1))
+            log "gateway ping via eth0 failed ($FAILS/2, gw=${GW:-none})"
+            if [ "$FAILS" -ge 2 ]; then
+                log "eth0 unreachable -> disconnect (releasing stale IP $(cur_ip 2>/dev/null || echo none))"
+                nmcli device disconnect eth0 >/dev/null 2>&1 || true
+                FAILS=0
+            fi
+        fi
+        sleep 20
+    else
+        # 已断开：定期尝试重连（插回网线后 DHCP 成功即自动恢复）
+        sleep 90
+        log "eth0 down -> trying reconnect"
+        nmcli device connect eth0 >/dev/null 2>&1 || true
+        sleep 5
+        if have_ip; then
+            IP="$(cur_ip)"
+            if [ "$IP" != "$LAST_IP" ]; then
+                log "eth0 reconnected with $IP"
+                LAST_IP="$IP"
+            fi
+            # 重连后按当前 IP 重跑策略路由（若已安装）
+            if [ -x /usr/local/sbin/gxlx3-policy-routing.sh ]; then
+                /usr/local/sbin/gxlx3-policy-routing.sh >/dev/null 2>&1 || true
+            fi
+        else
+            LAST_IP=""
+        fi
+    fi
+done
+GXLX3_WD_EOF
+chmod 0755 /usr/local/sbin/gxlx3-eth-watchdog.sh
+
+cat > /etc/systemd/system/gxlx3-eth-watchdog.service <<'GXLX3_WD_SVC_EOF'
+[Unit]
+Description=GXLX3 eth0 cable-detect watchdog (PHY cannot sense unplug)
+After=NetworkManager.service gxlx3-eth-fix.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/bin/sh /usr/local/sbin/gxlx3-eth-watchdog.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+GXLX3_WD_SVC_EOF
+chmod 0644 /etc/systemd/system/gxlx3-eth-watchdog.service
+
+systemctl daemon-reload
+systemctl enable --now gxlx3-eth-watchdog.service >/dev/null
+
+# ---------- 4. 立即生效或提示重启 ----------
 if [ -e /sys/class/net/eth0 ]; then
     echo "检测到 eth0，立即应用（eth0 会 down/up 约 1 秒）..."
     systemctl restart gxlx3-eth-fix.service || true
@@ -247,6 +335,8 @@ fi
 
 echo "=== 服务状态 ==="
 systemctl --no-pager --full status gxlx3-eth-fix.service 2>/dev/null | head -8 || true
+systemctl is-enabled gxlx3-eth-watchdog.service 2>/dev/null && \
+    echo "拔线检测兜底 gxlx3-eth-watchdog.service 已启用" || true
 echo "=== eth0 ==="
 ip -br addr show eth0 2>/dev/null || echo "eth0 尚未出现（重启后生效）"
 echo "=== 检查 ==="
