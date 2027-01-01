@@ -1,6 +1,6 @@
-# B860AV5.1-M2 Armbian WiFi 与有线网修复安装说明
+# B860AV5.1-M2（S905L3B / GXLX3）Armbian WiFi 与有线网安装说明
 
-适用设备：中兴 B860AV5.1-M2（S905L3SB，2GB+32GB内存，内部 RMII PHY + UWE5621DS WiFi）理论上B860AV5.2-M也行
+适用设备：中兴 B860AV5.1-M2（Amlogic S905L3B / S905L3SB，2GB 内存，内部 RMII PHY + UWE5621DS WiFi）
 适用系统：Armbian，内核 **6.18.66-ophub**（aarch64；其它 6.18.x-ophub 内核只要内置驱动模块存在也可用）
 
 ---
@@ -62,7 +62,7 @@ sh /tmp/install-wifi.sh
 
 - 若输出提示需要重启：执行 `reboot`，等盒子重启完再继续下一步。
 - 重启后 `wlan0` 会自动出现（服务 `uwe5621-wifi.service` 在 NetworkManager 之前加载驱动）。
-- 连接 WiFi（交互式输入密码）：
+- 连接 WiFi：由 NetworkManager 接管，按系统默认机制保存连接配置与凭据（脚本本身不预置任何 SSID 或密码）。
   - `nmtui` → **Activate a connection** → 选择你的 WiFi → 输入密码
   - 或：`nmcli --ask device wifi connect "<SSID>" ifname wlan0`
 - 验证：
@@ -71,7 +71,7 @@ sh /tmp/install-wifi.sh
   ip -br addr show wlan0
   ```
 
-脚本做了这些事：部署 DTB（`wifi@1` 的 compatible 为 `sprd,unisoc-wifi`，内核内置驱动按此匹配 SDIO 卡）；备份并移走 `extra/` 下旧的外编 WiFi 模块（若之前装过）；修复 NetworkManager 插件文件属主（否则 NM 会跳过 WiFi 插件，nmtui 看不到 WiFi）；清理旧的独立 supplicant 配置并让 NM 接管；创建开机服务 `uwe5621-wifi.service`；创建 `99-wlan-arp` 脚本（wlan0 与 eth0 同网段时避免 ARP 冲突）。
+脚本做了这些事：部署 DTB（`wifi@1` 的 compatible 为 `sprd,unisoc-wifi`，内核内置驱动按此匹配 SDIO 卡）；备份并移走 `extra/` 下旧的外编 WiFi 模块（若之前装过）；修复 NetworkManager 插件文件属主（否则 NM 会跳过 WiFi 插件，nmtui 看不到 WiFi）；清理旧的独立 supplicant 配置并让 NM 接管；创建开机服务 `uwe5621-wifi.service`；清理旧的 `99-wlan-arp` 脚本并设置标准 ARP 参数（`arp_filter=0`、`arp_ignore=1`、`arp_announce=2`，通过 `/etc/sysctl.d/99-armbian-arp.conf` 持久化），避免 `arp_filter=1` 使 wlan0 不应答探测，以及 `arp_announce=0` 引起的 ARP flux；安装双网卡策略路由脚本 `/usr/local/sbin/gxlx3-policy-routing.sh` 与开机服务 `gxlx3-policy-routing.service`，按接口实际地址动态把源 IP 属于 `wlan0` / `eth0` 的流量分别锁死在对应网卡，避免物理拔网线时 WiFi 回包误走已断开的 eth0（详见第五节）。策略表里的**直连子网前缀必须从内核路由表取规范化网络地址**（形如 `<网段>/<掩码位数>`，可从 `ip -4 -o route show dev <iface> proto kernel scope link` 获得），不能直接用 `ip addr` 输出带主机位的 CIDR（形如 `<本机IP>/<掩码位数>`）——后者主机位非零会被内核拒绝，导致同网段回包绕到默认网关而失联。
 
 ---
 
@@ -106,12 +106,12 @@ sh /tmp/install-eth0.sh
 
 | 提示 | 选择 |
 |---|---|
-|  ID | `0` |
+| 选择安装目标 | `eMMC` / 内部存储（对应 `mmcblk2`） |
 | SoC 类型 | `s905l3b` |
-| DTB | `meson-gxl-s905l3sb-b860av51m2.dtb`（本目录这份） |
+| DTB | `meson-gxl-s905l3sb-b860av51m2`（本目录这份） |
 | UBOOT_OVERLOAD | `u-boot-s905x-s912.bin` |
 | MAINLINE_UBOOT / BOOTLOADER_IMG | 留空 |
-
+| ID | `0`（若出现） |
 
 > 注意：`armbian-install` 会**清空 eMMC**（原安卓系统会丢失），安装前务必备份重要数据。装完后断电上电即可从 eMMC 启动（机型原厂 `bootcmd` 已包含 eMMC 启动链，无需手动改 U-Boot env）。
 
@@ -130,16 +130,14 @@ reboot
 
 ---
 
-## 五、当前设备的问题和解决方案（简要）
+## 五、常见问题与解决方案（简要）
 
 | 问题 | 原因 | 解决方案 |
 |---|---|---|
 | WiFi 不识别 / 搜不到 / 连不上 | 内核内置 UWE5621 驱动按设备树 `wifi@1` 的 `compatible = "sprd,unisoc-wifi"` 匹配 SDIO 卡，旧设备树里的 compatible 不被识别；之前的外编驱动方案本身未完成、且与外编 `.ko` 残留冲突；部分镜像 NetworkManager 插件属主不是 root，导致 nmtui 看不到 WiFi | 换用设备树 `wifi@1 = "sprd,unisoc-wifi"` + `sdio-pwrseq` 增加 1 秒上电延时；清理外编模块；修复 NM 插件属主；开机服务在 NM 之前加载 `uwe5621_bsp_sdio` + `sprdwl_ng`；用 nmtui 连接 |
 | 有线 `eth0` 不能用：日志反复 `Failed to reset the dma`，随后每约 5 秒 `NETDEV WATCHDOG: transmit queue 0 timed out` → 复位死循环，无法 DHCP/收发 | 主线 6.18 的 `meson8b-dwmac` / `gxl-mdio-mux` 不初始化板载内部 PHY 的 ETH_PLL 模拟寄存器（`0xc883a000+0x44..0x88` 及 `PRG_ETH0 0xc8834540`），DMA 软复位位（`DMA_BUS_MODE.SWR`）永远读回 1 | 开机服务在 NetworkManager 之前执行：`eth0 down` → 写 ETH_PLL 寄存器（PLL 起振序列 `0x44/0x48/0x4c/0x50`、模拟偏置 `0x58/0x5c/0x60`、PHY 控制 `0x80=0x33010180`、`0x84=0x54047`、`0x88=0x220`、`PRG_ETH0=0x4be04`）→ `eth0 up`；之后 100Mbps/Full、DHCP 与收发正常，无 watchdog |
 | eMMC（`mmc2` / `mmcblk2`）高速读失败 | 该板 8bit、HS200 或 24MHz 以上报 `unexpected status 0x800900`、`switch to bus width 4 failed` 或 `HW reset error -110`；根因是时钟上限而非位宽（20MHz 的 4bit 已验证稳定） | 设备树改为 4bit / 20MHz legacy（内核分频后实际 12MHz），实测 64MB×2 md5 一致、256MB 跳转读取正常、无 I/O 错误，约 5.5MB/s（原 1MHz 为 0.43MB/s）；eMMC 可作数据盘/系统盘，速度提升约 12 倍 |
-| 有线与 WiFi 同时开启时路由/ARP 干扰 | 两块网卡可能处于同一网段 | 有线默认路由 metric 100、WiFi metric 600（默认外网走有线，WiFi 作备份）；`99-wlan-arp` 在 wlan0 启用 ARP 隔离（`arp_filter/arp_announce/arp_ignore`） |
+| 拔掉网线后 WiFi 也断网、SSH 连不上 wlan0 的 IP | 双重原因：① `arp_announce=0` 引发 ARP flux，eth0 用 wlan0 的 IP 作 ARP 源地址，路由器把 wlan0 的 IP 绑定到 eth0 的 MAC；② 板载 PHY 为 `irq=POLL`，物理拔线时内核和 NetworkManager 都检测不到 eth0 掉线，eth0 的默认路由（metric 100）仍留在路由表里，导致从 wlan0 进来的请求回包误走已拔线的 eth0（非对称路由）。仅用 `nmcli con down` 模拟拔线会主动删路由，所以模拟能通、物理拔线仍断 | ① 设置标准 ARP 参数 `arp_filter=0`、`arp_ignore=1`、`arp_announce=2`（`/etc/sysctl.d/99-armbian-arp.conf` 持久化）；② 安装策略路由 `gxlx3-policy-routing.service`：按接口实际地址动态建表 101(wlan0)/102(eth0)，`ip rule add from <IP>/32 table <表>` 把两个源 IP 的回包各自锁死在对应网卡，不依赖拔线检测。**注意**：每个策略表必须同时包含直连子网路由（从 `ip route show dev <iface> proto kernel scope link` 取规范化前缀，形如 `<网段>/<掩码位数> dev wlan0 src <IP>`）和 `default via <网关> dev <iface>`；若误用 `ip addr` 输出带主机位的 CIDR（形如 `<本机IP>/<掩码位数>`）作前缀，内核会拒绝添加，同网段回包绕默认网关导致设备全网失联。**物理拔网线实测通过**，SSH 连 wlan0 的 IP 正常 |
+| 有线与 WiFi 同时开启时路由/ARP 干扰，或路由器设备列表里某条连接时有时无 | 两块网卡接同一路由器、同一网段时，部分家用路由器会把它们归为同一台设备，周期性重算在线列表，只在 DHCP 事件时临时登记，随后把其中一条（或两条）清掉；另外 `arp_filter=1` 会导致 wlan0 不应答路由器探测 | 有线默认路由 metric 100、WiFi metric 600（默认外网走有线，WiFi 作备份）；**不要**给 wlan0 设 `arp_filter=1`；给 eth0 固定 `cloned-mac-address` 避免随机 MAC 变化。**实测结论**：给两个连接设不同 DHCP 主机名、定时 ping 保活都只能延缓，无法让两条长期共存；若要求路由器列表稳定显示，只保留一条链路（停用另一块网卡），或让 WiFi 与有线分处不同网段 |
 
-**当前设备状态（已实测）**：系统从 USB 启动；`eth0` 100Mbps/Full 自动 DHCP（默认路由优先走有线）；`wlan0` 同时在线（默认路由作备份）；重启后自动生效，`Failed to reset the dma` 与 `NETDEV WATCHDOG` 计数均为 0；开机时 eth 修复服务与 WiFi 驱动服务均在 NetworkManager 之前运行。
-
-该机型TTL接法：
-<img width="1280" height="1351" alt="c60f36592d73fdbcee1e1a54b98c8a1" src="https://github.com/user-attachments/assets/bea5940d-a1c7-4a03-862a-06c5a4034269" />
+**实测验证要点**：系统可从 eMMC 启动；`wlan0` 与 `eth0` 均可正常获取 DHCP 地址并联网；策略路由 `gxlx3-policy-routing.service` 生效后，物理拔掉网线时 wlan0 的 SSH 与联网保持正常；`Failed to reset the dma` 与 `NETDEV WATCHDOG` 计数均为 0；开机时 eth 修复服务与 WiFi 驱动服务均在 NetworkManager 之前运行。部分路由器对同一设备双网卡同网段连接的列表刷新机制有限，可能出现某条连接在管理页面暂时不显示，但不影响实际网络通信。
